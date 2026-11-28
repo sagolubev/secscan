@@ -13,6 +13,7 @@
 // TestParseImageMetadata - Reject mutable image tags.
 // TestEnsureImageAlwaysBuildsBeforeTrustingTag - Verify every preparation rebuilds.
 // TestBuildContextsArePrivateAndStable - Keep concurrent contexts independent.
+// TestDownloadAssetRejectsOversizedResponse - Reject oversized streamed downloads and remove temporary files.
 // END_MODULE_MAP
 
 package opengrep
@@ -20,6 +21,8 @@ package opengrep
 import (
 	"context"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +31,34 @@ import (
 
 	scannerassets "github.com/sagolubev/secscan/scanner/opengrep/assets"
 )
+
+func TestDownloadAssetRejectsOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		chunk := make([]byte, 1<<20)
+		for range 64 {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write(chunk[:1])
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	err := downloadAsset(t.Context(), filepath.Join(dir, "asset"), server.URL, "unused")
+	if err == nil || !strings.Contains(err.Error(), "download exceeds 67108864 bytes") {
+		t.Errorf("downloadAsset(64 MiB + 1 byte) error = %v, want size limit error", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("downloadAsset(64 MiB + 1 byte) left %v, want empty directory", entries)
+	}
+}
 
 type fakeImageRuntime struct {
 	builds int

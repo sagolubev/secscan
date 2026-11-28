@@ -1,8 +1,8 @@
 // START_MODULE_CONTRACT
 // PURPOSE: Prepare verified Opengrep binaries, rules and licenses in a private image context.
-// SCOPE: Pin downloads and image metadata; build from one local context on Docker and Podman.
+// SCOPE: Pin downloads and image metadata, cap upstream asset downloads, and build from one local context.
 // DEPENDS: internal/container/runtime.go, scanner/opengrep/assets/Dockerfile
-// LINKS: openspec/changes/build-secscan/specs/secscan/spec.md#requirement-container-runtime, internal/opengrep/image_test.go#TestBuildContextsArePrivateAndStable, cmd/secscan/render_test.go#TestAcceptanceRenderedReports
+// LINKS: openspec/changes/build-secscan/specs/secscan/spec.md#requirement-container-runtime, internal/opengrep/image_test.go#TestBuildContextsArePrivateAndStable, internal/opengrep/image_test.go#TestDownloadAssetRejectsOversizedResponse, cmd/secscan/render_test.go#TestAcceptanceRenderedReports
 // ROLE: RUNTIME
 // MAP_MODE: EXPORTS
 // END_MODULE_CONTRACT
@@ -48,6 +48,7 @@ const (
 	EngineVersion  = "1.29.0"
 	RulePackDigest = "6389f1f651ceaa52527e17a7ed0675f2c0b2c1933ede4f3e80ac167b886851e8"
 	RuleCount      = 8
+	maxAssetBytes  = 64 << 20
 )
 
 var upstreamAssets = []struct {
@@ -327,12 +328,16 @@ func downloadAsset(ctx context.Context, path, url, expected string) error {
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
 	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(temporary, hash), response.Body); err != nil {
-		temporary.Close()
-		return err
+	count, copyErr := io.Copy(io.MultiWriter(temporary, hash), io.LimitReader(response.Body, maxAssetBytes+1))
+	closeErr := temporary.Close()
+	if copyErr != nil {
+		return copyErr
 	}
-	if err := temporary.Close(); err != nil {
-		return err
+	if closeErr != nil {
+		return closeErr
+	}
+	if count > maxAssetBytes {
+		return fmt.Errorf("download exceeds %d bytes", maxAssetBytes)
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != expected {
 		return fmt.Errorf("download checksum mismatch")
